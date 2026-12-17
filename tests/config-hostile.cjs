@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { run, jekyllBuild } = require('./run.cjs');
+const { decode, readProblems } = require('./config-report.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const BUNDLE_CWD = process.env.QUIET_BUNDLE_CWD ? path.resolve(process.env.QUIET_BUNDLE_CWD) : ROOT;
@@ -27,6 +28,13 @@ const source = path.join(temporary, 'source');
 const POSTS = 3;
 
 const CASES = [
+  {
+    name: 'literal entity spellings survive in titles and warnings',
+    config: 'title: "Here &lt;tea&gt; &amp; now"\nbody_font: "&lt;code&gt; &#8217;"\n',
+    homePosts: POSTS,
+    problems: ['body_font is &lt;code&gt; &#8217;.'],
+    expectedTitle: 'Here &lt;tea&gt; &amp; now'
+  },
   {
     name: 'invalid switch values and a numeric contents style',
     config: 'show_reading_time: 7\nshow_credit: [true, false]\ntoc_style: 7\n',
@@ -286,6 +294,22 @@ function build(name, config) {
 }
 
 try {
+  assert.deepEqual(readProblems(`
+    <ol><li>unrelated</li></ol>
+    <ol class="config-problems">
+      <li>&quot;A&amp;B&quot; &#39;one&apos; don&#8217;t &unknown;</li>
+      <li>&amp;lt; &amp;gt; &amp;#8217; &amp;amp;</li>
+    </ol>
+    <ol class="config-problems">
+      <li><em>Two
+        words</em>: <code>&lt;code&gt;</code> &am<em>p;</em></li>
+    </ol>
+  `), [
+    `"A&B" 'one' don’t &unknown;`,
+    '&lt; &gt; &#8217; &amp;',
+    'Two words: <code> &amp;'
+  ]);
+
   fs.cpSync(ROOT, source, {
     recursive: true,
     filter: (file) => {
@@ -380,16 +404,9 @@ try {
     assert.match(home, /class="wordmark"[^>]*>[^<]+</,
       `"${testCase.name}": the header link home has no visible text`);
 
-    // Every problem was reported, in words, on the page an author can actually open.
-    // The report is HTML; its text is escaped. Compare what a reader sees.
-    const decode = (text) => text
-      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
     // These fixtures inherit the shipped placeholder identity, which now reports
     // itself on purpose. It is expected everywhere and is not what is under test.
-    const reported = [...report.matchAll(/<ol class="config-problems">([\s\S]*?)<\/ol>/g)]
-      .flatMap((list) => [...list[1].matchAll(/<li>([\s\S]*?)<\/li>/g)])
-      .map((match) => decode(match[1].replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim())
+    const reported = readProblems(report)
       .filter((line) => !/still the template's placeholder/.test(line));
     for (const fragment of testCase.problems) {
       assert.ok(reported.some((line) => line.includes(fragment)),
