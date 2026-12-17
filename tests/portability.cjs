@@ -31,21 +31,21 @@ try {
   fs.rmSync(path.join(source, '_config.cloudflare.yml'), { force: true });
 
   const configPath = path.join(source, '_config.yml');
-  let config = fs.readFileSync(configPath, 'utf8');
-  const replacements = [
-    [/^title: .*$/m, 'title: averylongunbrokentemplatetitle'],
-    [/^  name: .*$/m, '  name: Example Writer'],
-    [/^url: .*$/m, 'url: https://reader.example'],
-    [/^tagline: .*$/m, 'tagline: "notes on making useful things"'],
-    [/^description: .*$/m, 'description: "Independent notes on design and software."'],
-    [/^theme_default: .*$/m, 'theme_default: dark'],
-    [/^show_reading_time: .*$/m, 'show_reading_time: false'],
-  ];
-  for (const [pattern, replacement] of replacements) {
-    assert.match(config, pattern, `fixture could not find ${pattern}`);
-    config = config.replace(pattern, replacement);
-  }
-  fs.writeFileSync(configPath, config);
+  // Let Jekyll layer whole YAML values. A blank line or a comment at column
+  // zero inside the author mapping used to leave orphaned fields after a rewrite.
+  const nested = path.join(temporary, 'nested.yml');
+  fs.writeFileSync(nested, 'author:\n\n  name: Another Writer\n# Still part of author\n  email: writer@example.org\n');
+  const personal = path.join(temporary, 'personal.yml');
+  fs.writeFileSync(personal, [
+    'title: averylongunbrokentemplatetitle',
+    'author: Example Writer',
+    'url: https://reader.example',
+    'tagline: "notes on making useful things"',
+    'description: "Independent notes on design and software."',
+    'theme_default: dark',
+    'show_reading_time: false',
+    ''
+  ].join('\n'));
 
   // A real generated site owns its About page too. Keeping the template's prose
   // while calling the config personalized is the exact stale-identity failure this
@@ -73,8 +73,14 @@ try {
     '<!-- quiet:analytics:start -->\n<script async src="https://analytics.example/count.js"></script>'
   ));
 
-  jekyllBuild({ source, destination: path.join(source, '_site'), cwd: ROOT });
+  jekyllBuild({
+    source, destination: path.join(source, '_site'), cwd: ROOT,
+    config: [configPath, nested, personal]
+  });
   const home = fs.readFileSync(path.join(source, '_site/index.html'), 'utf8');
+  assert.match(home, /<meta name="author" content="Example Writer"/);
+  assert.match(fs.readFileSync(path.join(source, '_site/feed.xml'), 'utf8'),
+    /<name>Example Writer<\/name>/, 'the feed must credit the single-line author');
   assert.equal((home.match(/<!-- quiet:analytics:start -->/g) || []).length, 1,
     'analytics added to the include must pass through its one explicit policy boundary');
   assert.match(home, /https:\/\/analytics\.example\/count\.js/,
@@ -130,10 +136,13 @@ try {
   jekyllBuild({
     source,
     destination: path.join(source, '_site'),
-    config: [path.join(source, '_config.yml'), path.join(source, '_config.cloudflare.yml')],
+    config: [configPath, personal, nested, path.join(source, '_config.cloudflare.yml')],
     cwd: ROOT
   });
   const cloudflareHome = fs.readFileSync(path.join(source, '_site/index.html'), 'utf8');
+  assert.match(cloudflareHome, /<meta name="author" content="Another Writer"/);
+  assert.match(fs.readFileSync(path.join(source, '_site/feed.xml'), 'utf8'),
+    /<name>Another Writer<\/name>/, 'the feed must credit the nested author');
   assert.match(cloudflareHome, /<link rel="canonical" href="https:\/\/cloudflare-writer\.example\/"/,
     'the customized Cloudflare overlay must control the generated origin');
   node(path.join(source, 'tests/site-smoke.cjs'), {

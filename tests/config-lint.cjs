@@ -12,6 +12,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readProblems } = require('./config-report.cjs');
 
 const ROOT = path.resolve(process.env.SITE_ROOT || path.join(__dirname, '..', '_site'));
 
@@ -32,17 +33,8 @@ assert.ok(
   'site-check.html and keep it in the build; the maintained checks require it.'
 );
 
-// The report is HTML, so its text is escaped. Decode the handful of entities the
-// messages can contain, or a terminal prints "&quot;" at the reader.
-const decode = (text) => text
-  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#8217;/g, '\u2019');
-
 const report = fs.readFileSync(reportPath, 'utf8');
-const problems = [...report.matchAll(/<ol class="config-problems">([\s\S]*?)<\/ol>/g)]
-  .flatMap((list) => [...list[1].matchAll(/<li>([\s\S]*?)<\/li>/g)])
-  .map((match) => decode(match[1].replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim())
-  .filter(Boolean);
+const problems = readProblems(report).filter(Boolean);
 
 // tests/config-hostile.cjs deliberately builds broken configs and expects problems to
 // be reported, but still needs the output-safety half below.

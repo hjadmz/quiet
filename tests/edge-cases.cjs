@@ -34,6 +34,7 @@ try {
   fs.writeFileSync(path.join(source, '_posts/2026-08-01-image-only.md'), `---
 title: image only
 description: verifies the minimum reading time.
+permalink: /notes/images/
 redirect_from:
   - /2025/old-image-only/
 ---
@@ -43,6 +44,7 @@ redirect_from:
   fs.writeFileSync(path.join(source, '_posts/2026-08-02-empty-description.md'), `---
 title: no description separator
 description: ""
+permalink: /writing/short.html
 ---
 
 The home list should show only this post's date.
@@ -70,7 +72,7 @@ Content after the SVG survives.
     cwd: BUNDLE_CWD
   });
 
-  const imageOnly = fs.readFileSync(path.join(output, '2026/image-only/index.html'), 'utf8');
+  const imageOnly = fs.readFileSync(path.join(output, 'notes/images/index.html'), 'utf8');
   assert.match(imageOnly, /· 1 min read/, 'image-only posts need a one-minute minimum');
   assert.doesNotMatch(imageOnly, /0 min read/, 'reading time must never be zero');
 
@@ -100,15 +102,31 @@ Content after the SVG survives.
   // which ships inside GitHub Pages. A redirect is intentionally not a full
   // article layout, but it still needs a canonical target, noindex, a fallback
   // link, exact-case resolution and exclusion from the archive's post count.
-  run(process.execPath, [path.join(source, 'tests/site-smoke.cjs')], {
+  const checkSite = (siteRoot = output) => run(process.execPath, [path.join(source, 'tests/site-smoke.cjs')], {
     cwd: source,
     env: {
-      SITE_ROOT: output,
+      SITE_ROOT: siteRoot,
       SITE_URL: 'https://example.com',
       EXPECT_DEMO: '0',
       EXPECT_CLOUDFLARE: '0'
     }
   });
+
+  checkSite();
+
+  // An orphaned post must still fail, even if its replacement link works.
+  const archivePath = path.join(output, 'archive/index.html');
+  const archive = fs.readFileSync(archivePath, 'utf8');
+  fs.writeFileSync(archivePath, archive.replace('href="/writing/short.html"', 'href="/about/"'));
+  assert.throws(checkSite, /archive does not link writing[\\/]short\.html/);
+
+  // A leading double slash introduces a host, even when it looks like a year.
+  const postLink = 'href="/2026/reply-and-svg/"';
+  assert.ok(archive.includes(postLink));
+  fs.writeFileSync(archivePath, archive.replace(postLink, 'href="//2026/reply-and-svg/"'));
+  assert.throws(checkSite, /archive link is not local: \/\/2026\/reply-and-svg\//);
+  fs.writeFileSync(archivePath, archive.replace(postLink, 'href="//example.com/2026/reply-and-svg/"'));
+  checkSite();
 
   // ---- day one in a fork ----
   //
@@ -190,9 +208,25 @@ Content after the SVG survives.
       EXPECT_FEED_EDGE_FIXTURE: '1', EXPECT_FEED_TITLE: 'home', EXPECT_FEED_EDGE_LANG: edgeLanguage }
   });
 
+  // Distinct permalinks can overwrite one another. Every surviving post is
+  // still linked, so checking only the set of resolved files misses the loss.
+  for (const [slug, url] of [['directory', '/2026/hello/'], ['file', '/2026/hello/index.html']]) {
+    fs.writeFileSync(path.join(source, '_posts', `2026-08-04-${slug}.md`),
+      `---\ntitle: ${slug}\npermalink: ${url}\n---\n\n${slug}\n`);
+  }
+  const collision = path.join(temporary, 'collision');
+  jekyllBuild({
+    source, destination: collision, cwd: BUNDLE_CWD,
+    config: [path.join(source, '_config.yml'), path.join(source, 'tests/fixture.yml')]
+  });
+  const collided = fs.readFileSync(path.join(collision, 'archive/index.html'), 'utf8');
+  assert.ok(collided.includes('href="/2026/hello/"'));
+  assert.ok(collided.includes('href="/2026/hello/index.html"'));
+  assert.throws(() => checkSite(collision), /duplicate archive destination: 2026[\\/]hello[\\/]index\.html/);
+
   process.stdout.write(
     'PASS edge-case build: minimum reading time, empty descriptions, redirect preservation, ' +
-    'reply subjects, SVG and summary feed XML, blank feed-title fallback, ' +
+    'archive destinations and origins, reply subjects, SVG and summary feed XML, blank feed-title fallback, ' +
     'and a day-one fork with a custom domain, no posts, and no about page\n'
   );
 } finally {

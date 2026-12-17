@@ -23,11 +23,12 @@
 {%- comment -%}
   Validate the configured color before emitting CSS. Relative color syntax
   tunes lightness separately for each theme; browsers that cannot parse the
-  derived color keep the built-in palette.
+  derived color keep the built-in palette. Force opaque output even when
+  the browser computes an alpha channel that Liquid cannot detect.
 {%- endcomment -%}
 {%- if q_accent != "" %}
-{%- capture _accent_light %}oklch(from {{ q_accent }} clamp(0.3, l, 0.5) c h){% endcapture -%}
-{%- capture _accent_dark %}oklch(from {{ q_accent }} 0.72 calc(c * 0.8) h){% endcapture -%}
+{%- capture _accent_light %}oklch(from {{ q_accent }} clamp(0.3, l, 0.5) c h / 1){% endcapture -%}
+{%- capture _accent_dark %}oklch(from {{ q_accent }} 0.72 calc(c * 0.8) h / 1){% endcapture -%}
 <style media="screen">@supports (color:{{ _accent_dark }}){:root{--accent:{{ _accent_light }}}@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--accent:{{ _accent_dark }}}}:root[data-theme=dark]{--accent:{{ _accent_dark }}}}</style>
 {%- endif %}
 {%- comment -%}

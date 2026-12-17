@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { run, jekyllBuild } = require('./run.cjs');
+const { decode, readProblems } = require('./config-report.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const BUNDLE_CWD = process.env.QUIET_BUNDLE_CWD ? path.resolve(process.env.QUIET_BUNDLE_CWD) : ROOT;
@@ -27,6 +28,13 @@ const source = path.join(temporary, 'source');
 const POSTS = 3;
 
 const CASES = [
+  {
+    name: 'literal entity spellings survive in titles and warnings',
+    config: 'title: "Here &lt;tea&gt; &amp; now"\nbody_font: "&lt;code&gt; &#8217;"\n',
+    homePosts: POSTS,
+    problems: ['body_font is &lt;code&gt; &#8217;.'],
+    expectedTitle: 'Here &lt;tea&gt; &amp; now'
+  },
   {
     name: 'invalid switch values and a numeric contents style',
     config: 'show_reading_time: 7\nshow_credit: [true, false]\ntoc_style: 7\n',
@@ -145,12 +153,49 @@ const CASES = [
       assert.doesNotMatch(home, /<style(?:\s|>)/, 'a non-colour must not reach the stylesheet at all');
     }
   },
-  {
-    name: 'an accent you can see through',
-    config: 'accent: "rgb(200 0 0 / 20%)"\n',
+  ...[
+    'rgb(200 0 0 / 20%)',
+    'rgb(0, 0, 0, 0)',
+    'rgba(56, 108, 160, 1%)',
+    'hsla(210, 50%, 40%, 0.99)',
+    'rgb(56 108 160 / 1e-1)',
+    'rgb(calc(28 + 28) 108 160 / 0)',
+    'HSL(210,50%,40%,25%)',
+    'color-mix(in srgb, red 0%, transparent)',
+    'color-mix(in srgb, rgba(56, 108, 160, 0), blue)',
+    'light-dark(#0000, #ffffff00)',
+    '#386ca000'
+  ].map((accent) => ({
+    name: `transparent accent ${accent}`,
+    config: `accent: "${accent}"\n`,
     homePosts: POSTS,
-    problems: ['accent has transparency in it']
-  },
+    problems: ['accent has transparency in it'],
+    expect: (home) => {
+      assert.doesNotMatch(home, /<style(?:\s|>)/, 'keep the built-in link and focus colors');
+    }
+  })),
+  ...[
+    'rgb(56, 108, 160)',
+    'rgb(56, 108, 160, 1)',
+    'HSL(210,50%,40%,100%)',
+    'rgba(56, 108, 160, 1.0)',
+    'hsla(210, 50%, 40%, 1)',
+    'rgb(56 108 160 / 1)',
+    'rgb(calc(28 + 28) 108 160 / 1)',
+    'oklch(52% 0.1 250 / 100%)',
+    '#386ca0FF',
+    'color-mix(in srgb, rgba(56, 108, 160, 1), blue)',
+    'light-dark(#369f, #386ca0ff)'
+  ].map((accent) => ({
+    name: `opaque accent ${accent}`,
+    config: `accent: "${accent}"\n`,
+    homePosts: POSTS,
+    problems: [],
+    expect: (home) => {
+      assert.ok(home.includes(`--accent:oklch(from ${accent} clamp(0.3, l, 0.5) c h / 1)`));
+      assert.ok(home.includes(`--accent:oklch(from ${accent} 0.72 calc(c * 0.8) h / 1)`));
+    }
+  })),
   {
     name: 'an accent that points at something else',
     config: 'accent: "var(--brand)"\n',
@@ -237,9 +282,9 @@ const CASES = [
       assert.doesNotMatch(home, /--accent:oklch\(52% 0\.14 30\)/, 'browsers without relative color syntax must keep the built-in accent');
       // The dark-mode accent is derived, not configured. Reusing the light value
       // measured below 4.5:1 on the dark background for every hue tested.
-      assert.match(home, /--accent:oklch\(from oklch\(52% 0\.14 30\) 0\.72 calc\(c \* 0\.8\) h\)/,
+      assert.match(home, /--accent:oklch\(from oklch\(52% 0\.14 30\) 0\.72 calc\(c \* 0\.8\) h \/ 1\)/,
         'the dark accent must be derived from the light one');
-      assert.match(home, /--accent:oklch\(from oklch\(52% 0\.14 30\) clamp\(0\.3, l, 0\.5\) c h\)/,
+      assert.match(home, /--accent:oklch\(from oklch\(52% 0\.14 30\) clamp\(0\.3, l, 0\.5\) c h \/ 1\)/,
         'the light accent must be bounded too, or one of the two themes is left to chance');
       assert.match(home, /@supports \(color:oklch\(from /,
         'the derivation must be guarded, so a browser without relative color keeps the built-in accent');
@@ -269,6 +314,22 @@ function build(name, config) {
 }
 
 try {
+  assert.deepEqual(readProblems(`
+    <ol><li>unrelated</li></ol>
+    <ol class="config-problems">
+      <li>&quot;A&amp;B&quot; &#39;one&apos; don&#8217;t &unknown;</li>
+      <li>&amp;lt; &amp;gt; &amp;#8217; &amp;amp;</li>
+    </ol>
+    <ol class="config-problems">
+      <li><em>Two
+        words</em>: <code>&lt;code&gt;</code> &am<em>p;</em></li>
+    </ol>
+  `), [
+    `"A&B" 'one' don’t &unknown;`,
+    '&lt; &gt; &#8217; &amp;',
+    'Two words: <code> &amp;'
+  ]);
+
   fs.cpSync(ROOT, source, {
     recursive: true,
     filter: (file) => {
@@ -306,7 +367,8 @@ try {
     '---\ntitle: contents example\ntoc: "true"\n---\n\n## First\n\n## Second\n');
   fs.writeFileSync(path.join(posts, '2026-06-02-invalid-contents.md'),
     '---\ntitle: invalid contents example\ntoc: 7\n---\n\n## First\n\n## Second\n');
-  const collided = build('post-problems', 'posts_on_home: 5\n');
+  const postConfig = 'permalink: /:year/:title/\nposts_on_home: 5\n';
+  const collided = build('post-problems', postConfig);
   // Liquid conditionals leave newlines mid-sentence; HTML collapses them, so the
   // assertions read the text the way a browser does.
   const collisionReport = fs.readFileSync(path.join(collided, 'site-check', 'index.html'), 'utf8')
@@ -325,7 +387,7 @@ try {
   const postHtml = (root, slug) => fs.readFileSync(path.join(root, '2026', slug, 'index.html'), 'utf8');
   assert.match(postHtml(collided, 'contents'), /reading-navigation\.js/);
   assert.doesNotMatch(postHtml(collided, 'invalid-contents'), /<nav class="toc"/);
-  const inline = build('inline-contents', 'toc_style: inline\n');
+  const inline = build('inline-contents', postConfig + 'toc_style: inline\n');
   assert.match(postHtml(inline, 'contents'), /<nav class="toc"/);
   assert.doesNotMatch(postHtml(inline, 'contents'), /reading-navigation\.js|class="toc-toggle"/);
   for (const name of ['2026-02-01-hello-world.md', '2026-03-01-hello-world.md',
@@ -334,8 +396,8 @@ try {
     fs.rmSync(path.join(posts, name));
   }
 
-  for (const testCase of CASES) {
-    const slug = testCase.name.replace(/[^a-z]+/gi, '-').toLowerCase();
+  for (const [index, testCase] of CASES.entries()) {
+    const slug = index + '-' + testCase.name.replace(/[^a-z]+/gi, '-').toLowerCase();
     let destination;
     try {
       destination = build(slug, testCase.config);
@@ -362,16 +424,9 @@ try {
     assert.match(home, /class="wordmark"[^>]*>[^<]+</,
       `"${testCase.name}": the header link home has no visible text`);
 
-    // Every problem was reported, in words, on the page an author can actually open.
-    // The report is HTML; its text is escaped. Compare what a reader sees.
-    const decode = (text) => text
-      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<').replace(/&gt;/g, '>');
     // These fixtures inherit the shipped placeholder identity, which now reports
     // itself on purpose. It is expected everywhere and is not what is under test.
-    const reported = [...report.matchAll(/<ol class="config-problems">([\s\S]*?)<\/ol>/g)]
-      .flatMap((list) => [...list[1].matchAll(/<li>([\s\S]*?)<\/li>/g)])
-      .map((match) => decode(match[1].replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim())
+    const reported = readProblems(report)
       .filter((line) => !/still the template's placeholder/.test(line));
     for (const fragment of testCase.problems) {
       assert.ok(reported.some((line) => line.includes(fragment)),
