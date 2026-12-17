@@ -88,26 +88,16 @@ function isServableFile(file) {
 }
 
 function outputPath(fromFile, reference) {
-  let pathname;
-  try {
-    const absolute = new URL(reference);
-    if (absolute.origin !== SITE_URL.origin) return null;
-    pathname = decodeURIComponent(absolute.pathname);
-  } catch {
-    pathname = decodeURIComponent(reference.split('#')[0].split('?')[0]);
+  // Resolve against the page before mapping to disk. In //2026/hello/ the
+  // browser treats 2026 as a host, even if a local 2026/hello/ exists.
+  const page = path.relative(ROOT, fromFile).split(path.sep).map(encodeURIComponent).join('/');
+  const url = new URL(reference, `${SITE_URL.origin}${BASEURL}/${page}`);
+  if (url.origin !== SITE_URL.origin) return null;
+  const pathname = decodeURIComponent(url.pathname);
+  if (BASEURL && pathname !== BASEURL && !pathname.startsWith(`${BASEURL}/`)) {
+    throw new Error(`root-relative reference bypasses baseurl: ${reference}`);
   }
-
-  if (!pathname) return fromFile;
-  let target;
-  if (pathname.startsWith('/')) {
-    if (BASEURL && pathname !== BASEURL && !pathname.startsWith(`${BASEURL}/`)) {
-      throw new Error(`root-relative reference bypasses baseurl: ${reference}`);
-    }
-    const withoutBase = BASEURL ? pathname.slice(BASEURL.length) : pathname;
-    target = path.join(ROOT, withoutBase.replace(/^\/+/, ''));
-  } else {
-    target = path.resolve(path.dirname(fromFile), pathname);
-  }
+  let target = path.join(ROOT, pathname.slice(BASEURL.length));
 
   if (pathname.endsWith('/')) target = path.join(target, 'index.html');
   if (!path.extname(target) && isFile(path.join(target, 'index.html'))) {
@@ -206,10 +196,9 @@ for (const file of htmlFiles) {
   for (const match of html.matchAll(/\s(?:href|src)=["']([^"']+)["']/g)) {
     const reference = match[1];
     if (/^(?:mailto:|tel:|data:|javascript:)/i.test(reference)) continue;
-    if (/^https?:/i.test(reference) && new URL(reference).origin !== SITE_URL.origin) continue;
-    references += 1;
     const target = outputPath(file, reference);
     if (!target) continue;
+    references += 1;
     assert.ok(target === ROOT || target.startsWith(`${ROOT}${path.sep}`),
       `${relative}: reference escapes output: ${reference}`);
     assert.ok(isFile(target), `${relative}: missing local reference ${reference}`);
@@ -227,15 +216,15 @@ for (const file of htmlFiles) {
 
   for (const match of runtimeHtml.matchAll(/<(script|img|iframe|source|video|audio)\b[^>]*\s(?:src|href)=["']([^"']+)["']/gi)) {
     const reference = match[2];
-    if (/^https?:/i.test(reference)) {
-      assert.equal(new URL(reference).origin, SITE_URL.origin,
+    if (/^(?:https?:|\/\/)/i.test(reference)) {
+      assert.equal(new URL(reference, SITE_URL).origin, SITE_URL.origin,
         `${relative}: third-party runtime request ${reference}`);
     }
   }
   for (const match of runtimeHtml.matchAll(/<link\b([^>]*\brel=["'](?:stylesheet|icon|preload|modulepreload)["'][^>]*)>/gi)) {
     const reference = match[1].match(/\bhref=["']([^"']+)["']/i)?.[1];
-    if (reference && /^https?:/i.test(reference)) {
-      assert.equal(new URL(reference).origin, SITE_URL.origin,
+    if (reference && /^(?:https?:|\/\/)/i.test(reference)) {
+      assert.equal(new URL(reference, SITE_URL).origin, SITE_URL.origin,
         `${relative}: third-party linked resource ${reference}`);
     }
   }
@@ -253,11 +242,16 @@ assert.match(home, /class="wordmark"[^>]*aria-current="page"/, 'home wordmark mu
 // anything at all, which a template that silently stopped rendering the list would pass.
 const archivePath = path.join(ROOT, 'archive/index.html');
 const archive = fs.readFileSync(archivePath, 'utf8');
-const archiveLinks = new Set(
-  [...archive.matchAll(/<ul class="archive-list">([\s\S]*?)<\/ul>/g)]
-    .flatMap((list) => [...list[1].matchAll(/<a href="([^"]+)"/g)])
-    .map((match) => outputPath(archivePath, match[1]))
-);
+const archiveLinks = new Map();
+for (const list of archive.matchAll(/<ul class="archive-list">([\s\S]*?)<\/ul>/g)) {
+  for (const [, href] of list[1].matchAll(/<a href="([^"]+)"/g)) {
+    const target = outputPath(archivePath, href);
+    assert.ok(target, `archive link is not local: ${href}`);
+    assert.ok(!archiveLinks.has(target),
+      `duplicate archive destination: ${path.relative(ROOT, target)} (${archiveLinks.get(target)} and ${href})`);
+    archiveLinks.set(target, href);
+  }
+}
 for (const file of postPages) {
   assert.ok(archiveLinks.has(file),
     `archive does not link ${path.relative(ROOT, file)}`);
