@@ -384,27 +384,41 @@
     {%- else -%}
       {%- comment -%} Transparency: a link you can see through cannot be held to a
       contrast ratio, and this is the accent that carries link, focus and selection. {%- endcomment -%}
-      {%- assign _has_alpha = false -%}
-      {%- if _accent_in contains "/" -%}{%- assign _has_alpha = true -%}{%- endif -%}
-      {%- if _acc_lower contains "rgba(" -%}{%- assign _has_alpha = true -%}{%- endif -%}
-      {%- if _acc_lower contains "hsla(" -%}{%- assign _has_alpha = true -%}{%- endif -%}
-      {%- comment -%} Legacy rgb() and hsl() also accept a fourth, alpha channel.
-      Only count commas in simple calls, since nested functions can have their own. {%- endcomment -%}
-      {%- assign _function = _acc_lower | slice: 0, 4 -%}
-      {%- if _function == "rgb(" or _function == "hsl(" -%}
-        {%- assign _channels = _acc_lower | split: "," | size -%}
-        {%- if _opens == 2 and _channels == 4 -%}{%- assign _has_alpha = true -%}{%- endif -%}
-      {%- endif -%}
+      {%- assign _transparent = false -%}
+      {%- comment -%} Check literal alpha at the end of a color, including
+      a slash after a calculated channel. For simple comma syntax count only
+      the inner call's channels, ignoring commas from a surrounding color-mix.
+      CSS forces opaque output for expressions Liquid cannot evaluate. {%- endcomment -%}
+      {%- assign _segments = _acc_lower | split: ")" -%}
+      {%- for _segment in _segments -%}
+        {%- assign _alpha = nil -%}
+        {%- if _segment contains "/" -%}
+          {%- assign _alpha = _segment | split: "/" | last | strip -%}
+        {%- elsif _segment contains "rgb(" or _segment contains "rgba(" or _segment contains "hsl(" or _segment contains "hsla(" -%}
+          {%- assign _channels = _segment | split: "(" | last | split: "," -%}
+          {%- if _channels.size == 4 -%}{%- assign _alpha = _channels | last | strip -%}{%- endif -%}
+        {%- endif -%}
+        {%- if _alpha -%}
+          {%- comment -%} Liquid reads 1e-1 as 1. Only trust plain decimal alpha. {%- endcomment -%}
+          {%- assign _full = 1 -%}
+          {%- if _alpha contains "%" -%}{%- assign _full = 100 -%}{%- endif -%}
+          {%- assign _opacity = _alpha | remove: "%" | plus: 0 -%}
+          {%- if _alpha contains "e" or _opacity < _full -%}{%- assign _transparent = true -%}{%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
       {%- comment -%} A transparent keyword or alpha hex can also occur inside another color. {%- endcomment -%}
-      {%- if _acc_lower contains "transparent" -%}{%- assign _has_alpha = true -%}{%- endif -%}
+      {%- if _acc_lower contains "transparent" -%}{%- assign _transparent = true -%}{%- endif -%}
       {%- assign _tokens = _acc_lower | replace: "(", " " | replace: ")", " " | replace: ",", " " | split: " " -%}
       {%- for _token in _tokens -%}
         {%- assign _acc_head = _token | slice: 0, 1 -%}
         {%- if _acc_head == "#" -%}
-          {%- if _token.size == 5 or _token.size == 9 -%}{%- assign _has_alpha = true -%}{%- endif -%}
+          {%- assign _a4 = _token | slice: -1, 1 -%}
+          {%- assign _a8 = _token | slice: -2, 2 -%}
+          {%- if _token.size == 5 and _a4 != "f" -%}{%- assign _transparent = true -%}{%- endif -%}
+          {%- if _token.size == 9 and _a8 != "ff" -%}{%- assign _transparent = true -%}{%- endif -%}
         {%- endif -%}
       {%- endfor -%}
-      {%- if _has_alpha -%}
+      {%- if _transparent -%}
         {%- assign _ok = false -%}
         {%- assign q_problems = q_problems | append: "accent has transparency in it. Link text you can see through cannot be held to a contrast ratio, so it was ignored. Use a solid color." | append: _SEP -%}
       {%- endif -%}

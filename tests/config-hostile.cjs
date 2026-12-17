@@ -156,8 +156,13 @@ const CASES = [
   ...[
     'rgb(200 0 0 / 20%)',
     'rgb(0, 0, 0, 0)',
+    'rgba(56, 108, 160, 1%)',
+    'hsla(210, 50%, 40%, 0.99)',
+    'rgb(56 108 160 / 1e-1)',
+    'rgb(calc(28 + 28) 108 160 / 0)',
     'HSL(210,50%,40%,25%)',
     'color-mix(in srgb, red 0%, transparent)',
+    'color-mix(in srgb, rgba(56, 108, 160, 0), blue)',
     'light-dark(#0000, #ffffff00)',
     '#386ca000'
   ].map((accent) => ({
@@ -169,13 +174,28 @@ const CASES = [
       assert.doesNotMatch(home, /<style(?:\s|>)/, 'keep the built-in link and focus colors');
     }
   })),
-  {
-    name: 'opaque comma-separated RGB',
-    config: 'accent: "rgb(56, 108, 160)"\n',
+  ...[
+    'rgb(56, 108, 160)',
+    'rgb(56, 108, 160, 1)',
+    'HSL(210,50%,40%,100%)',
+    'rgba(56, 108, 160, 1.0)',
+    'hsla(210, 50%, 40%, 1)',
+    'rgb(56 108 160 / 1)',
+    'rgb(calc(28 + 28) 108 160 / 1)',
+    'oklch(52% 0.1 250 / 100%)',
+    '#386ca0FF',
+    'color-mix(in srgb, rgba(56, 108, 160, 1), blue)',
+    'light-dark(#369f, #386ca0ff)'
+  ].map((accent) => ({
+    name: `opaque accent ${accent}`,
+    config: `accent: "${accent}"\n`,
     homePosts: POSTS,
     problems: [],
-    expect: (home) => assert.match(home, /oklch\(from rgb\(56, 108, 160\) /)
-  },
+    expect: (home) => {
+      assert.ok(home.includes(`--accent:oklch(from ${accent} clamp(0.3, l, 0.5) c h / 1)`));
+      assert.ok(home.includes(`--accent:oklch(from ${accent} 0.72 calc(c * 0.8) h / 1)`));
+    }
+  })),
   {
     name: 'an accent that points at something else',
     config: 'accent: "var(--brand)"\n',
@@ -376,8 +396,8 @@ try {
     fs.rmSync(path.join(posts, name));
   }
 
-  for (const testCase of CASES) {
-    const slug = testCase.name.replace(/[^a-z]+/gi, '-').toLowerCase();
+  for (const [index, testCase] of CASES.entries()) {
+    const slug = index + '-' + testCase.name.replace(/[^a-z]+/gi, '-').toLowerCase();
     let destination;
     try {
       destination = build(slug, testCase.config);
