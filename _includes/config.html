@@ -388,10 +388,22 @@
       {%- if _accent_in contains "/" -%}{%- assign _has_alpha = true -%}{%- endif -%}
       {%- if _acc_lower contains "rgba(" -%}{%- assign _has_alpha = true -%}{%- endif -%}
       {%- if _acc_lower contains "hsla(" -%}{%- assign _has_alpha = true -%}{%- endif -%}
-      {%- assign _acc_head = _accent_in | slice: 0, 1 -%}
-      {%- if _acc_head == "#" -%}
-        {%- if _accent_in.size == 5 or _accent_in.size == 9 -%}{%- assign _has_alpha = true -%}{%- endif -%}
+      {%- comment -%} Legacy rgb() and hsl() also accept a fourth, alpha channel.
+      Only count commas in simple calls, since nested functions can have their own. {%- endcomment -%}
+      {%- assign _function = _acc_lower | slice: 0, 4 -%}
+      {%- if _function == "rgb(" or _function == "hsl(" -%}
+        {%- assign _channels = _acc_lower | split: "," | size -%}
+        {%- if _opens == 2 and _channels == 4 -%}{%- assign _has_alpha = true -%}{%- endif -%}
       {%- endif -%}
+      {%- comment -%} A transparent keyword or alpha hex can also occur inside another color. {%- endcomment -%}
+      {%- if _acc_lower contains "transparent" -%}{%- assign _has_alpha = true -%}{%- endif -%}
+      {%- assign _tokens = _acc_lower | replace: "(", " " | replace: ")", " " | replace: ",", " " | split: " " -%}
+      {%- for _token in _tokens -%}
+        {%- assign _acc_head = _token | slice: 0, 1 -%}
+        {%- if _acc_head == "#" -%}
+          {%- if _token.size == 5 or _token.size == 9 -%}{%- assign _has_alpha = true -%}{%- endif -%}
+        {%- endif -%}
+      {%- endfor -%}
       {%- if _has_alpha -%}
         {%- assign _ok = false -%}
         {%- assign q_problems = q_problems | append: "accent has transparency in it. Link text you can see through cannot be held to a contrast ratio, so it was ignored. Use a solid color." | append: _SEP -%}

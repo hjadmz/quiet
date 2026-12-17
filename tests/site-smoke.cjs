@@ -129,7 +129,7 @@ for (const relative of FORBIDDEN) {
 
 const files = walk(ROOT);
 const htmlFiles = files.filter((file) => file.endsWith('.html'));
-const redirectPages = new Set();
+const postPages = [];
 let references = 0;
 
 for (const file of htmlFiles) {
@@ -140,7 +140,6 @@ for (const file of htmlFiles) {
   const redirectTarget = html.match(
     /<meta\s+http-equiv="refresh"\s+content="0;\s*url=([^"]+)">/i
   )?.[1] || '';
-  if (redirectTarget) redirectPages.add(file);
   assert.equal(new Set(ids).size, ids.length, `${relative}: duplicate id`);
   assert.equal(count(html, /<h1\b/g), 1, `${relative}: needs exactly one h1`);
   assert.match(html, /<html\s+lang=["'][^"']+["']/i, `${relative}: missing document language`);
@@ -155,6 +154,9 @@ for (const file of htmlFiles) {
     assert.ok(html.includes(`location="${redirectTarget}"`),
       `${relative}: redirect script and refresh target disagree`);
   } else {
+    // The post layout identifies articles even when a permalink changes
+    // the year, directory depth or filename. Redirects have no article.
+    if (/<main\b[^>]*>\s*<article class="post">/.test(html)) postPages.push(file);
     assert.equal(count(html, /<main\b[^>]*\bid=["']main["'][^>]*\btabindex=["']-1["']/g), 1,
       `${relative}: main must be a working skip-link target`);
     assert.match(html, /<meta\s+name="viewport"/i, `${relative}: missing viewport metadata`);
@@ -249,19 +251,16 @@ assert.match(home, /class="wordmark"[^>]*aria-current="page"/, 'home wordmark mu
 // The archive is the only page that lists everything, so it is the only thing standing
 // between a published post and a post nobody can find. Nothing asserted it listed
 // anything at all, which a template that silently stopped rendering the list would pass.
-const archive = fs.readFileSync(path.join(ROOT, 'archive/index.html'), 'utf8');
+const archivePath = path.join(ROOT, 'archive/index.html');
+const archive = fs.readFileSync(archivePath, 'utf8');
 const archiveLinks = new Set(
   [...archive.matchAll(/<ul class="archive-list">([\s\S]*?)<\/ul>/g)]
     .flatMap((list) => [...list[1].matchAll(/<a href="([^"]+)"/g)])
-    .map((match) => decodeURIComponent(match[1]))
+    .map((match) => outputPath(archivePath, match[1]))
 );
-const postPages = files
-  .filter((file) => /\d{4}[\\/][^\\/]+[\\/]index\.html$/.test(path.relative(ROOT, file)) &&
-    !redirectPages.has(file))
-  .map((file) => `${BASEURL}/${path.relative(ROOT, path.dirname(file)).split(path.sep).join('/')}/`);
-for (const url of postPages) {
-  assert.ok(archiveLinks.has(url),
-    `archive does not link ${url}; a published post nothing links to cannot be found`);
+for (const file of postPages) {
+  assert.ok(archiveLinks.has(file),
+    `archive does not link ${path.relative(ROOT, file)}`);
 }
 assert.equal(archiveLinks.size, postPages.length,
   `archive lists ${archiveLinks.size} posts but ${postPages.length} post pages were built`);

@@ -14,6 +14,14 @@ function node(script, env = {}) {
   run('node', [script], { cwd: source, env });
 }
 
+// Replace only the top-level author and its indented fields. A fork can use
+// either spelling, and an unrelated section can have its own name field.
+function withAuthor(config, author) {
+  const field = /^author:.*(?:\r?\n[ \t]+.*)*/m;
+  assert.match(config, field, 'fixture could not find author');
+  return config.replace(field, author);
+}
+
 try {
   fs.cpSync(ROOT, source, {
     recursive: true,
@@ -31,10 +39,9 @@ try {
   fs.rmSync(path.join(source, '_config.cloudflare.yml'), { force: true });
 
   const configPath = path.join(source, '_config.yml');
-  let config = fs.readFileSync(configPath, 'utf8');
+  let config = withAuthor(fs.readFileSync(configPath, 'utf8'), 'author: Example Writer');
   const replacements = [
     [/^title: .*$/m, 'title: averylongunbrokentemplatetitle'],
-    [/^  name: .*$/m, '  name: Example Writer'],
     [/^url: .*$/m, 'url: https://reader.example'],
     [/^tagline: .*$/m, 'tagline: "notes on making useful things"'],
     [/^description: .*$/m, 'description: "Independent notes on design and software."'],
@@ -75,6 +82,9 @@ try {
 
   jekyllBuild({ source, destination: path.join(source, '_site'), cwd: ROOT });
   const home = fs.readFileSync(path.join(source, '_site/index.html'), 'utf8');
+  assert.match(home, /<meta name="author" content="Example Writer"/);
+  assert.match(fs.readFileSync(path.join(source, '_site/feed.xml'), 'utf8'),
+    /<name>Example Writer<\/name>/, 'the feed must credit the single-line author');
   assert.equal((home.match(/<!-- quiet:analytics:start -->/g) || []).length, 1,
     'analytics added to the include must pass through its one explicit policy boundary');
   assert.match(home, /https:\/\/analytics\.example\/count\.js/,
@@ -121,6 +131,7 @@ try {
 
   // Authors customize the Cloudflare overlay before deploying. Keep its hostname
   // different from both the shipped overlay and this fixture's base config.
+  fs.writeFileSync(configPath, withAuthor(config, 'author:\n  name: Another Writer'));
   fs.writeFileSync(path.join(source, '_config.cloudflare.yml'), [
     'url: https://cloudflare-writer.example',
     'baseurl: ""',
@@ -134,6 +145,7 @@ try {
     cwd: ROOT
   });
   const cloudflareHome = fs.readFileSync(path.join(source, '_site/index.html'), 'utf8');
+  assert.match(cloudflareHome, /<meta name="author" content="Another Writer"/);
   assert.match(cloudflareHome, /<link rel="canonical" href="https:\/\/cloudflare-writer\.example\/"/,
     'the customized Cloudflare overlay must control the generated origin');
   node(path.join(source, 'tests/site-smoke.cjs'), {

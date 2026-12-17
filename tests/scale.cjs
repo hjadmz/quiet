@@ -72,10 +72,12 @@ try {
   const postsDir = path.join(source, '_posts');
   fs.rmSync(postsDir, { recursive: true, force: true });
   fs.mkdirSync(postsDir, { recursive: true });
+  // Pin only the synthetic posts' route for the file checks below. A fork
+  // may use a different permalink for its own posts.
   for (const post of posts) {
     fs.writeFileSync(path.join(postsDir, post.file),
       `---\ntitle: ${JSON.stringify(post.title)}\n` +
-      `description: ${JSON.stringify(post.description)}\n---\n\n` +
+      `description: ${JSON.stringify(post.description)}\npermalink: /:year/:title/\n---\n\n` +
       `Body text for ${post.slug}.\n`);
   }
 
