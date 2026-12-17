@@ -10,7 +10,7 @@
 // URL depends on. Checking one of the four proved one of the four.
 //
 // The check the single run could not make is the last one here: after each build,
-// the output is scanned for any origin other than its own. A hardcoded host does
+// the output is scanned for URLs leaking other fixture hosts. A hardcoded host does
 // not announce itself — the site still builds, still passes its own link checks,
 // and simply points a fork's readers at somebody else's domain. The placeholder in
 // _config.yml is the likeliest one to leak, so it is in the list even though no
@@ -25,10 +25,9 @@ const { run, jekyllBuild } = require('./run.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'quiet-origins-'));
 
-// Every origin the repository knows about. Each build must contain its own and no
-// other: `username.github.io` is the shipped placeholder, `reader.example` is the
-// host overlay's example, and the rest belong to the other rows of this matrix.
-const KNOWN_ORIGINS = [
+// Check the template placeholder, host overlay and fixture hosts. Authors
+// can still link to unrelated sites in their posts.
+const KNOWN_HOSTS = [
   'username.github.io',
   'reader.example',
   'someone.github.io',
@@ -54,7 +53,77 @@ function node(script, env) {
   return run(process.execPath, [script], { cwd: ROOT, env });
 }
 
+function checkOrigins(destination, shape) {
+  // A hostname in an email, a path or a longer hostname is not a leaked origin.
+  // Resolve //host against this build's scheme. JSON can escape its slashes.
+  const links = /(?:\bhttps?:|(?<![\w+.:/-]))\/\/[^\s<>"'&()]+/gi;
+  const leaks = new Set();
+  let ownHits = 0;
+  for (const file of walk(destination).filter((f) => /\.(?:html|xml|txt|json)$/.test(f))) {
+    const source = fs.readFileSync(file, 'utf8').replaceAll('\\/', '/');
+    for (const [link] of source.matchAll(links)) {
+      let url;
+      try {
+        url = new URL(link, shape.url);
+      } catch {
+        continue; // Prose and code samples can also contain double slashes.
+      }
+      if (url.origin === shape.url) {
+        if (!link.startsWith('//') && /\.(?:html|xml)$/.test(file)) ownHits++;
+      } else if (KNOWN_HOSTS.includes(url.hostname)) {
+        leaks.add(`${path.relative(destination, file)} → ${url.origin}`);
+      }
+    }
+  }
+  assert.equal(leaks.size, 0,
+    `${shape.name}: the build points at an origin it was never given.\n${[...leaks].join('\n')}`);
+
+  // A scan that finds nothing proves nothing. The same files must carry this
+  // build's own origin, or the check above was reading pages with no absolute
+  // URLs in them and would have passed a hardcoded host just as quietly.
+  assert.ok(ownHits > 0,
+    `${shape.name}: no absolute URL anywhere in the output uses this build's own ` +
+    'origin, so the foreign-origin scan above had nothing to find either.');
+  return ownHits;
+}
+
+// Exercise the same file scan as the builds. An email can share a hostname
+// with a fixture and a real foreign link can occur in the very same file.
+function testOriginScan() {
+  const dir = path.join(temporary, 'origin-samples');
+  fs.mkdirSync(dir);
+  const shape = { name: 'origin samples', url: 'https://someone.github.io' };
+  const email = '<email>casey@example.org</email>';
+  fs.writeFileSync(path.join(dir, 'feed.xml'), email);
+  fs.writeFileSync(path.join(dir, 'index.html'), [
+    '<p>Example domain: example.org</p>',
+    '<a href="mailto:casey@example.org">Email</a>',
+    '<a href="https://notexample.org/">Unrelated host</a>',
+    '<a href="https://someone.github.io/example.org/">Local path</a>'
+  ].join('\n'));
+  assert.equal(checkOrigins(dir, shape), 1);
+
+  for (const [file, content, expected] of [
+    ['feed.xml', email + '<id>https://example.org/post</id>', /feed\.xml → https:\/\/example\.org/],
+    ['index.html', '<a href="//username.github.io/post">Post</a>', /index\.html → https:\/\/username\.github\.io/],
+    ['robots.txt', 'Sitemap: http://EXAMPLE.COM:8080/map.xml', /robots\.txt → http:\/\/example\.com:8080/],
+    ['index.html', '<link href="http://someone.github.io/">', /index\.html → http:\/\/someone\.github\.io/],
+    ['site.json', '{"url":"https:\\/\\/reader.example\\/"}', /site\.json → https:\/\/reader\.example/]
+  ]) {
+    const sample = path.join(dir, file);
+    const original = fs.existsSync(sample) ? fs.readFileSync(sample) : '';
+    fs.writeFileSync(sample, content);
+    assert.throws(() => checkOrigins(dir, shape), expected);
+    fs.writeFileSync(sample, original);
+  }
+
+  fs.writeFileSync(path.join(dir, 'index.html'),
+    'contact@someone.github.io <a href="//someone.github.io/">Home</a>');
+  assert.throws(() => checkOrigins(dir, shape), /no absolute URL/);
+}
+
 try {
+  testOriginScan();
   for (const shape of SHAPES) {
     const overlay = path.join(temporary, `${shape.slug}.yml`);
     // baseurl is quoted so an empty value stays a string rather than becoming nil,
@@ -100,33 +169,7 @@ try {
     node(path.join(ROOT, 'tests', 'config-lint.cjs'), env);
     run('bundle', ['exec', 'ruby', path.join(ROOT, 'tests', 'feed-smoke.rb')], { cwd: ROOT, env });
 
-    // Nothing may point at an origin this build was not given.
-    const own = shape.url.replace(/^https?:\/\//, '');
-    const foreign = KNOWN_ORIGINS.filter((origin) => origin !== own);
-    const leaks = [];
-    for (const file of walk(destination).filter((f) => /\.(?:html|xml|txt|json)$/.test(f))) {
-      const source = fs.readFileSync(file, 'utf8');
-      for (const origin of foreign) {
-        if (source.includes(origin)) leaks.push(`${path.relative(destination, file)} → ${origin}`);
-      }
-    }
-    assert.deepEqual(leaks, [],
-      `${shape.name}: the build points at an origin it was never given. A hardcoded ` +
-      'host does not announce itself — the site builds, passes its own link checks, ' +
-      "and sends a fork's readers somewhere else.");
-
-    // A scan that finds nothing proves nothing. The same files must carry this
-    // build's own origin, or the check above was reading pages with no absolute
-    // URLs in them and would have passed a hardcoded host just as quietly.
-    let ownHits = 0;
-    for (const file of walk(destination).filter((f) => /\.(?:html|xml)$/.test(f))) {
-      const source = fs.readFileSync(file, 'utf8');
-      ownHits += source.split(own).length - 1;
-    }
-    assert.ok(ownHits > 0,
-      `${shape.name}: no absolute URL anywhere in the output uses this build's own ` +
-      'origin, so the foreign-origin scan above had nothing to find either.');
-
+    const ownHits = checkOrigins(destination, shape);
     process.stdout.write(`  ${shape.name.padEnd(42)} ${(shape.url + shape.baseurl).padEnd(32)} ${ownHits} own-origin URLs, 0 foreign\n`);
   }
 
